@@ -7,14 +7,34 @@ import express, { type ErrorRequestHandler } from 'express';
 import { ZodError } from 'zod';
 import type { Pool } from '../shared/db.ts';
 import { logger } from '../shared/logger.ts';
+import { createReservaRepository } from '../reservas/reserva.repository.ts';
+import { createReservaRouter } from '../reservas/reserva.routes.ts';
 import { createTaskRepository } from '../tasks/task.repository.ts';
 import { createTaskRouter } from '../tasks/task.routes.ts';
 
 const webDist = path.resolve(import.meta.dirname, '../../dist/web');
 
+function getPgErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') {
+    return undefined;
+  }
+  const record = error as { code?: unknown; cause?: { code?: unknown } };
+  if (typeof record.code === 'string') {
+    return record.code;
+  }
+  if (record.cause && typeof record.cause.code === 'string') {
+    return record.cause.code;
+  }
+  return undefined;
+}
+
 const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
   if (error instanceof ZodError) {
     res.status(400).json({ error: 'Datos no válidos', issues: error.issues });
+    return;
+  }
+  if (getPgErrorCode(error) === '23503') {
+    res.status(400).json({ error: 'Datos no válidos' });
     return;
   }
   logger.error('Error no controlado', error);
@@ -23,8 +43,7 @@ const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
 
 export function createApp({ pool }: { pool: Pool }) {
   const app = express();
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: '100kb' }));
+  app.use(express.json());
 
   app.use((req, _res, next) => {
     logger.debug(`${req.method} ${req.url}`);
@@ -38,6 +57,7 @@ export function createApp({ pool }: { pool: Pool }) {
 
   // Una línea por funcionalidad. Cuando agregues src/sales, aquí va /api/sales.
   app.use('/api/tasks', createTaskRouter(createTaskRepository(pool)));
+  app.use('/api/reservas', createReservaRouter(createReservaRepository(pool)));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Ruta no encontrada' });
@@ -46,7 +66,7 @@ export function createApp({ pool }: { pool: Pool }) {
   // En producción el mismo servidor entrega el frontend ya construido (npm run build).
   if (existsSync(webDist)) {
     app.use(express.static(webDist));
-    app.get(/^\/(?!api\/).*/, (_req, res) => {
+    app.get(/^(?!\/api\/).*/, (_req, res) => {
       res.sendFile(path.join(webDist, 'index.html'));
     });
   }
